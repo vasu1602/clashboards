@@ -8,6 +8,7 @@ import {
   fetchClanByTag,
   getCocApiBase,
   getCocApiToken,
+  searchClans,
   verifyAndFetchPlayer,
 } from './cocClient.js';
 import { getDemoPlayerSummaries } from './demoData.js';
@@ -160,6 +161,19 @@ export default function createApiApp() {
       res.status(status).json({
         error: err.message || 'Verification failed',
         isDemoMissing: Boolean(err.isDemoMissing),
+      });
+    }
+  });
+
+  app.get('/api/clans', async (req, res) => {
+    try {
+      const q = req.query.q ?? req.query.name ?? req.query.tag ?? '';
+      const result = await searchClans(q);
+      res.json(result);
+    } catch (err) {
+      const status = err.status || 500;
+      res.status(status).json({
+        error: err.message || 'Clan search failed',
       });
     }
   });

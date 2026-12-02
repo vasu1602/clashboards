@@ -343,3 +343,111 @@ export async function fetchClanByTag(rawTag) {
   const clan = await clanRes.json();
   return { source: 'live', clan };
 }
+
+/**
+ * Search Clash of Clans clans by name or #TAG.
+ */
+export async function searchClans(rawQuery) {
+  const query = typeof rawQuery === 'string' ? rawQuery.trim() : '';
+  if (!query) {
+    const err = new Error('Please enter a clan name or #TAG to search.');
+    err.status = 400;
+    throw err;
+  }
+
+  const serverBearerToken = getCocApiToken();
+  const startsWithHash = query.startsWith('#');
+  const candidateTag = normalizeTag(query);
+  const hasValidTagShape = isValidTagFormat(candidateTag);
+
+  if (!serverBearerToken) {
+    const seen = new Set();
+    const demoClans = [];
+    for (const p of Object.values(DEMO_PLAYERS)) {
+      if (!p.clan?.tag || seen.has(p.clan.tag)) continue;
+      seen.add(p.clan.tag);
+      const matchName = p.clan.name.toLowerCase().includes(query.toLowerCase());
+      const matchTag = p.clan.tag.toUpperCase().includes(candidateTag.replace('#', ''));
+      if (matchName || matchTag) {
+        demoClans.push({
+          tag: p.clan.tag,
+          name: p.clan.name,
+          type: 'inviteOnly',
+          location: { name: 'International' },
+          badgeUrls: p.clan.badgeUrls || null,
+          clanLevel: p.clan.clanLevel || 20,
+          clanPoints: 48250,
+          warLeague: { name: 'Crystal League I' },
+          warWins: 214,
+          members: 42,
+        });
+      }
+    }
+    return { source: 'demo', items: demoClans };
+  }
+
+  // Exact #TAG lookup if explicitly prefixed with #
+  if (startsWithHash) {
+    if (!hasValidTagShape) {
+      const err = new Error('Please enter a valid Clan Tag (example: #2LRQL9LJR).');
+      err.status = 400;
+      throw err;
+    }
+    const exact = await fetchClanByTag(candidateTag);
+    return { source: 'live', items: exact.clan ? [exact.clan] : [] };
+  }
+
+  if (query.length < 3) {
+    const err = new Error(
+      'Enter at least 3 characters to search by clan name, or start with # for a clan tag.'
+    );
+    err.status = 400;
+    throw err;
+  }
+
+  const cocApiBase = getCocApiBase();
+  const tasks = [
+    cocRequest(`${cocApiBase}/clans?name=${encodeURIComponent(query)}&limit=20`, {
+      headers: {
+        Authorization: `Bearer ${serverBearerToken}`,
+        Accept: 'application/json',
+      },
+    }),
+  ];
+
+  // If query has no spaces and matches tag characters, also probe exact #TAG match
+  const couldBeRawTag = !/\s/.test(query) && hasValidTagShape;
+  if (couldBeRawTag) {
+    tasks.push(fetchClanByTag(candidateTag).catch(() => null));
+  }
+
+  const [nameRes, exactRes] = await Promise.all(tasks);
+  if (!nameRes.ok) {
+    const reason = await parseCocError(nameRes);
+    const err = new Error(
+      nameRes.status === 503
+        ? 'Clash of Clans servers are currently in maintenance. Please try again shortly.'
+        : reason
+    );
+    err.status = nameRes.status;
+    throw err;
+  }
+
+  const body = await nameRes.json();
+  const nameItems = Array.isArray(body?.items) ? body.items : [];
+  const items = [];
+  const seenTags = new Set();
+
+  if (exactRes?.clan) {
+    items.push(exactRes.clan);
+    seenTags.add(exactRes.clan.tag);
+  }
+  for (const clan of nameItems) {
+    if (clan?.tag && !seenTags.has(clan.tag)) {
+      items.push(clan);
+      seenTags.add(clan.tag);
+    }
+  }
+
+  return { source: 'live', items };
+}

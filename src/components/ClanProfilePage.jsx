@@ -66,8 +66,24 @@ function ClanLabelChip({ label }) {
   );
 }
 
+const ROLE_PRIORITY = {
+  leader: 0,
+  coLeader: 1,
+  admin: 2,
+  member: 3,
+};
+
+const SORT_OPTIONS = [
+  { id: 'trophies', label: 'Trophies', desc: 'Trophies & clan rank' },
+  { id: 'role', label: 'Role', desc: 'Role (Leader → Member)' },
+  { id: 'townHall', label: 'Town Hall', desc: 'Highest Town Hall level' },
+  { id: 'donations', label: 'Donations', desc: 'Most troops donated' },
+  { id: 'received', label: 'Received', desc: 'Most troops received' },
+];
+
 export default function ClanProfilePage({
   playerName,
+  backLabel,
   basicClan,
   clanDetails,
   loading,
@@ -77,7 +93,7 @@ export default function ClanProfilePage({
 }) {
   const [copied, setCopied] = useState(false);
   const [sceneryFailed, setSceneryFailed] = useState(false);
-  const [memberQuery, setMemberQuery] = useState('');
+  const [sortBy, setSortBy] = useState('trophies');
 
   const clan = clanDetails || basicClan;
 
@@ -91,18 +107,49 @@ export default function ClanProfilePage({
     0
   );
 
-  const filteredMembers = useMemo(() => {
-    const q = memberQuery.trim().toLowerCase();
-    return memberList.filter((m) => {
-      if (
-        q &&
-        !`${m.name} ${m.tag} ${formatRole(m.role)}`.toLowerCase().includes(q)
-      ) {
-        return false;
+  const sortedMembers = useMemo(() => {
+    const list = [...memberList];
+    const byRank = (a, b) =>
+      (Number(a.clanRank) || 999) - (Number(b.clanRank) || 999);
+
+    list.sort((a, b) => {
+      if (sortBy === 'role') {
+        const ra = ROLE_PRIORITY[a.role] ?? 4;
+        const rb = ROLE_PRIORITY[b.role] ?? 4;
+        if (ra !== rb) return ra - rb;
+        const thDiff = (Number(b.townHallLevel) || 0) - (Number(a.townHallLevel) || 0);
+        if (thDiff !== 0) return thDiff;
+        return byRank(a, b);
       }
-      return true;
+      if (sortBy === 'townHall') {
+        const thDiff = (Number(b.townHallLevel) || 0) - (Number(a.townHallLevel) || 0);
+        if (thDiff !== 0) return thDiff;
+        const trDiff = (Number(b.trophies) || 0) - (Number(a.trophies) || 0);
+        if (trDiff !== 0) return trDiff;
+        return byRank(a, b);
+      }
+      if (sortBy === 'donations') {
+        const dDiff = (Number(b.donations) || 0) - (Number(a.donations) || 0);
+        if (dDiff !== 0) return dDiff;
+        return byRank(a, b);
+      }
+      if (sortBy === 'received') {
+        const rDiff =
+          (Number(b.donationsReceived) || 0) - (Number(a.donationsReceived) || 0);
+        if (rDiff !== 0) return rDiff;
+        return byRank(a, b);
+      }
+      // Default: 'trophies' (in-game clan rank / highest trophies)
+      const trDiff = (Number(b.trophies) || 0) - (Number(a.trophies) || 0);
+      if (trDiff !== 0) return trDiff;
+      return byRank(a, b);
     });
-  }, [memberList, memberQuery]);
+
+    return list;
+  }, [memberList, sortBy]);
+
+  const activeSortMeta =
+    SORT_OPTIONS.find((opt) => opt.id === sortBy) || SORT_OPTIONS[0];
 
   if (!clan) return null;
 
@@ -132,7 +179,9 @@ export default function ClanProfilePage({
           onClick={onBack}
         >
           <ArrowLeft size={16} />
-          <span>Back to {playerName || 'Player'}</span>
+          <span>
+            {backLabel || (playerName ? `Back to ${playerName}` : 'Back to Clan Search')}
+          </span>
         </button>
       </div>
 
@@ -318,38 +367,50 @@ export default function ClanProfilePage({
                 Clan Members ({memberList.length}/50)
               </h3>
               <p className="panel-sub">
-                Season roster sorted by clan rank, Town Hall, and donations.
+                Sorted by {activeSortMeta.desc}.
               </p>
             </div>
 
-            <div className="controls-row">
-              <input
-                type="search"
-                className="mini-search"
-                placeholder="Filter by name, tag, or role..."
-                value={memberQuery}
-                onChange={(e) => setMemberQuery(e.target.value)}
-              />
+            <div className="clan-sort-scroll">
+              <div
+                className="segmented-control clan-sort-control"
+                role="group"
+                aria-label="Sort clan members"
+              >
+                {SORT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`segment-btn ${sortBy === opt.id ? 'active' : ''}`}
+                    onClick={(e) => {
+                      setSortBy(opt.id);
+                      e.currentTarget.scrollIntoView({
+                        behavior: 'smooth',
+                        inline: 'nearest',
+                        block: 'nearest',
+                      });
+                    }}
+                    aria-pressed={sortBy === opt.id}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
-          {filteredMembers.length === 0 ? (
-            <div className="empty-state">
-              No clan members match your filter or search query.
+          <div className="clan-roster-list">
+            <div className="clan-roster-head tabular">
+              <span>#</span>
+              <span>Player</span>
+              <span>Role</span>
+              <span>Town Hall</span>
+              <span>Trophies</span>
+              <span>Donations</span>
+              <span>Received</span>
             </div>
-          ) : (
-            <div className="clan-roster-list">
-              <div className="clan-roster-head tabular">
-                <span>#</span>
-                <span>Player</span>
-                <span>Role</span>
-                <span>Town Hall</span>
-                <span>Trophies</span>
-                <span>Donations</span>
-                <span>Received</span>
-              </div>
 
-              {filteredMembers.map((member) => {
+            {sortedMembers.map((member) => {
                 const thSrc = getTownHallIconUrl(member.townHallLevel);
                 return (
                   <div key={member.tag} className="clan-roster-row tabular">
@@ -363,7 +424,9 @@ export default function ClanProfilePage({
                     </div>
 
                     <div className="clan-roster-role">
-                      <span className="clan-role-badge">
+                      <span
+                        className={`clan-role-badge role-${member.role || 'member'}`}
+                      >
                         {formatRole(member.role)}
                       </span>
                     </div>
@@ -398,9 +461,8 @@ export default function ClanProfilePage({
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
+            })}
+          </div>
         </section>
       )}
     </div>

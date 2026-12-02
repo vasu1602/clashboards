@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowLeftRight, Shield, User } from 'lucide-react';
 import HeaderBar from './components/HeaderBar.jsx';
 import VerificationGate from './components/VerificationGate.jsx';
 import PlayerHeroBanner from './components/PlayerHeroBanner.jsx';
@@ -7,6 +8,8 @@ import ActiveBuildersAndLab from './components/ActiveBuildersAndLab.jsx';
 import UpgradeProgressSection from './components/UpgradeProgressSection.jsx';
 import ApiSetupModal from './components/ApiSetupModal.jsx';
 import ClanProfilePage from './components/ClanProfilePage.jsx';
+import ClanSearchView from './components/ClanSearchView.jsx';
+import CompareView from './components/CompareView.jsx';
 import VillageImportModal from './components/VillageImportModal.jsx';
 import { categorizePlayerUnits } from './data/cocCatalog.js';
 import {
@@ -73,10 +76,17 @@ export default function App() {
     readJsonStorage(VILLAGE_EXPORTS_KEY, {})
   );
   const [villageError, setVillageError] = useState('');
-  const [activeView, setActiveView] = useState('player');
+  const [activeSection, setActiveSection] = useState('player');
+  const [selectedClan, setSelectedClan] = useState(null);
+  const [clanReturnSection, setClanReturnSection] = useState('clan');
   const [clanCache, setClanCache] = useState({});
   const [clanLoading, setClanLoading] = useState(false);
   const [clanError, setClanError] = useState('');
+  const [clanSearchQuery, setClanSearchQuery] = useState('');
+  const [clanSearchResults, setClanSearchResults] = useState([]);
+  const [clanSearchLoading, setClanSearchLoading] = useState(false);
+  const [clanSearchError, setClanSearchError] = useState('');
+  const [clanHasSearched, setClanHasSearched] = useState(false);
   const [theme, setTheme] = useState(readSavedTheme);
 
   useEffect(() => {
@@ -183,11 +193,12 @@ export default function App() {
 
   useEffect(() => {
     function onPopState() {
-      setActiveView('player');
+      setSelectedClan(null);
+      setActiveSection((prev) => (prev === 'clan' && clanReturnSection === 'player' ? 'player' : prev));
     }
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [clanReturnSection]);
 
   function handleSwitchAccount() {
     setPlayer(null);
@@ -196,28 +207,72 @@ export default function App() {
     setError('');
     setInlineVerifyError('');
     setVillageError('');
-    setActiveView('player');
+    setActiveSection('player');
+    setSelectedClan(null);
     setClanError('');
     writeJsonStorage(ACTIVE_SESSION_KEY, null);
   }
 
-  const handleBackFromClan = useCallback(() => {
-    setActiveView('player');
+  function handleSelectSection(section) {
+    if (section === 'clan') {
+      if (activeSection === 'clan' && selectedClan) {
+        setSelectedClan(null);
+        setClanError('');
+      }
+      setActiveSection('clan');
+    } else if (section === 'compare') {
+      setActiveSection('compare');
+    } else {
+      setActiveSection('player');
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  const handleSearchClans = useCallback(async (rawQuery) => {
+    const q = typeof rawQuery === 'string' ? rawQuery.trim() : '';
+    if (!q) return;
+    setClanSearchLoading(true);
+    setClanSearchError('');
+    setClanHasSearched(true);
+
+    try {
+      const res = await fetch(`/api/clans?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not search clans.');
+      }
+      setClanSearchResults(Array.isArray(data.items) ? data.items : []);
+    } catch (err) {
+      setClanSearchError(err.message || 'Failed to search clans.');
+      setClanSearchResults([]);
+    } finally {
+      setClanSearchLoading(false);
+    }
   }, []);
 
+  const handleBackFromClan = useCallback(() => {
+    setSelectedClan(null);
+    setClanError('');
+    if (clanReturnSection === 'player') {
+      setActiveSection('player');
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [clanReturnSection]);
+
   const handleOpenClanDetails = useCallback(
-    async (clanInfo, forceRefresh = false) => {
+    async (clanInfo, forceRefresh = false, returnTo = 'clan') => {
       if (!clanInfo?.tag) return;
       const clanTag = clanInfo.tag;
       setClanError('');
-      setActiveView('clan');
+      setSelectedClan(clanInfo);
+      setClanReturnSection(returnTo);
+      setActiveSection('clan');
       if (window.history.state?.view !== 'clan') {
         window.history.pushState({ view: 'clan' }, '');
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
-      if (!forceRefresh && clanCache[clanTag]) {
+      if (!forceRefresh && clanCache[clanTag]?.memberList) {
         return;
       }
 
@@ -359,7 +414,87 @@ export default function App() {
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
       />
 
-      {restoring ? (
+      <nav className="primary-mode-bar" aria-label="Main Sections">
+        <button
+          type="button"
+          className={`primary-mode-btn ${activeSection === 'player' ? 'active' : ''}`}
+          onClick={() => handleSelectSection('player')}
+          aria-pressed={activeSection === 'player'}
+        >
+          <span className="primary-mode-title">
+            <User size={16} aria-hidden="true" />
+            <span>Player</span>
+          </span>
+          {player && (
+            <span className="primary-mode-meta tabular">{player.name}</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={`primary-mode-btn ${activeSection === 'clan' ? 'active' : ''}`}
+          onClick={() => handleSelectSection('clan')}
+          aria-pressed={activeSection === 'clan'}
+        >
+          <span className="primary-mode-title">
+            <Shield size={16} aria-hidden="true" />
+            <span>Clan</span>
+          </span>
+          {selectedClan && (
+            <span className="primary-mode-meta tabular">{selectedClan.name}</span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className={`primary-mode-btn ${activeSection === 'compare' ? 'active' : ''}`}
+          onClick={() => handleSelectSection('compare')}
+          aria-pressed={activeSection === 'compare'}
+        >
+          <span className="primary-mode-title">
+            <ArrowLeftRight size={16} aria-hidden="true" />
+            <span>Compare</span>
+          </span>
+        </button>
+      </nav>
+
+      {activeSection === 'compare' ? (
+        <CompareView
+          initialPlayerA={player}
+          bookmarks={bookmarks}
+        />
+      ) : activeSection === 'clan' ? (
+        selectedClan ? (
+          <ClanProfilePage
+            playerName={player?.name}
+            backLabel={
+              clanReturnSection === 'player' && player
+                ? `Back to ${player.name}`
+                : 'Back to Clan Search'
+            }
+            basicClan={selectedClan}
+            clanDetails={clanCache[selectedClan.tag] || null}
+            loading={clanLoading}
+            error={clanError}
+            onRetry={() =>
+              handleOpenClanDetails(selectedClan, true, clanReturnSection)
+            }
+            onBack={handleBackFromClan}
+          />
+        ) : (
+          <ClanSearchView
+            query={clanSearchQuery}
+            onQueryChange={setClanSearchQuery}
+            onSearch={handleSearchClans}
+            loading={clanSearchLoading}
+            error={clanSearchError}
+            results={clanSearchResults}
+            hasSearched={clanHasSearched}
+            playerClan={player?.clan || null}
+            onSelectClan={(clan) => handleOpenClanDetails(clan, false, 'clan')}
+          />
+        )
+      ) : restoring ? (
         <section className="verify-shell" aria-label="Loading saved player">
           <div className="verify-card" style={{ textAlign: 'center' }}>
             <h2 className="verify-title">Loading your base</h2>
@@ -383,18 +518,7 @@ export default function App() {
       ) : (
         categories &&
         timeAndHeroSummary &&
-        categoryBreakdown &&
-        (activeView === 'clan' && player.clan ? (
-          <ClanProfilePage
-            playerName={player.name}
-            basicClan={player.clan}
-            clanDetails={clanCache[player.clan.tag] || null}
-            loading={clanLoading}
-            error={clanError}
-            onRetry={() => handleOpenClanDetails(player.clan, true)}
-            onBack={handleBackFromClan}
-          />
-        ) : (
+        categoryBreakdown && (
           <>
             <PlayerHeroBanner
               player={player}
@@ -409,7 +533,9 @@ export default function App() {
                 setVillageError('');
                 setVillageModalOpen(true);
               }}
-              onOpenClanDetails={handleOpenClanDetails}
+              onOpenClanDetails={(clan) =>
+                handleOpenClanDetails(clan, false, 'player')
+              }
             />
             <ProgressAtTownHall
               townHallLevel={player.townHallLevel}
@@ -447,7 +573,7 @@ export default function App() {
               }}
             />
           </>
-        ))
+        )
       )}
 
       <ApiSetupModal
