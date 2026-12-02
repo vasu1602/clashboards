@@ -52,6 +52,7 @@ function readSavedTheme() {
 
 export default function App() {
   const [apiMode, setApiMode] = useState('demo');
+  const [canConfigureToken, setCanConfigureToken] = useState(true);
   const [demoPlayers, setDemoPlayers] = useState([]);
   const [player, setPlayer] = useState(null);
   const [isVerified, setIsVerified] = useState(false);
@@ -159,6 +160,9 @@ export default function App() {
         const data = await res.json();
         if (!active) return;
         setApiMode(data.mode || 'demo');
+        if (typeof data.canConfigureToken === 'boolean') {
+          setCanConfigureToken(data.canConfigureToken);
+        }
         setDemoPlayers(data.demoPlayers || []);
       } catch {
         // ignore transient health error
@@ -370,6 +374,7 @@ export default function App() {
           loading={loading}
           error={error}
           apiMode={apiMode}
+          canConfigureToken={canConfigureToken}
           demoPlayers={demoPlayers}
           bookmarks={bookmarks}
           onRemoveBookmark={removeBookmark}

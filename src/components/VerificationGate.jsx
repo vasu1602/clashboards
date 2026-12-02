@@ -14,6 +14,7 @@ export default function VerificationGate({
   loading,
   error,
   apiMode,
+  canConfigureToken = true,
   demoPlayers,
   bookmarks = [],
   onRemoveBookmark,
@@ -56,7 +57,7 @@ export default function VerificationGate({
             <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
             <div>
               <div>{error}</div>
-              {apiMode === 'demo' && (
+              {apiMode === 'demo' && canConfigureToken && (
                 <button
                   type="button"
                   className="btn-plain"
@@ -183,14 +184,16 @@ export default function VerificationGate({
           <div className="demo-box">
             <div className="demo-box-header">
               <span>Sample accounts for demo testing</span>
-              <button
-                type="button"
-                className="btn-plain"
-                onClick={onOpenSetup}
-                style={{ minHeight: 32, padding: 0 }}
-              >
-                Use live API key
-              </button>
+              {canConfigureToken && (
+                <button
+                  type="button"
+                  className="btn-plain"
+                  onClick={onOpenSetup}
+                  style={{ minHeight: 32, padding: 0 }}
+                >
+                  Use live API key
+                </button>
+              )}
             </div>
             <div className="demo-cards">
               {demoPlayers.map((dp) => (

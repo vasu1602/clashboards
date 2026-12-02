@@ -1,6 +1,9 @@
 import { DEMO_PLAYERS, sanitizeDemoPlayer } from './demoData.js';
 
-const COC_API_BASE = 'https://api.clashofclans.com/v1';
+export function getCocApiBase() {
+  const custom = process.env.COC_API_BASE?.trim();
+  return (custom || 'https://api.clashofclans.com/v1').replace(/\/+$/, '');
+}
 
 /**
  * Normalize a player tag so it always starts with '#' and is uppercase.
@@ -72,11 +75,12 @@ export async function verifyAndFetchPlayer(rawTag, rawPlayerApiToken = '') {
   }
 
   const encodedTag = encodeURIComponent(tag);
+  const cocApiBase = getCocApiBase();
 
   // Optional Step 1: Verify the player's in-game API token if supplied
   if (playerApiToken) {
     const verifyRes = await fetch(
-      `${COC_API_BASE}/players/${encodedTag}/verifytoken`,
+      `${cocApiBase}/players/${encodedTag}/verifytoken`,
       {
         method: 'POST',
         headers: {
@@ -114,7 +118,7 @@ export async function verifyAndFetchPlayer(rawTag, rawPlayerApiToken = '') {
   }
 
   // Step 2: Fetch player profile
-  const playerRes = await fetch(`${COC_API_BASE}/players/${encodedTag}`, {
+  const playerRes = await fetch(`${cocApiBase}/players/${encodedTag}`, {
     headers: {
       Authorization: `Bearer ${serverBearerToken}`,
       Accept: 'application/json',
@@ -204,7 +208,8 @@ export async function fetchClanByTag(rawTag) {
   }
 
   const encodedTag = encodeURIComponent(tag);
-  const clanRes = await fetch(`${COC_API_BASE}/clans/${encodedTag}`, {
+  const cocApiBase = getCocApiBase();
+  const clanRes = await fetch(`${cocApiBase}/clans/${encodedTag}`, {
     headers: {
       Authorization: `Bearer ${serverBearerToken}`,
       Accept: 'application/json',
