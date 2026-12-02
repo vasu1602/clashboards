@@ -1,8 +1,115 @@
+import https from 'node:https';
 import { DEMO_PLAYERS, sanitizeDemoPlayer } from './demoData.js';
 
+function cleanEnvValue(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
+
+export function getCocApiToken() {
+  return cleanEnvValue(process.env.COC_API_TOKEN || '').replace(/[\r\n]/g, '');
+}
+
 export function getCocApiBase() {
-  const custom = process.env.COC_API_BASE?.trim();
-  return (custom || 'https://api.clashofclans.com/v1').replace(/\/+$/, '');
+  let custom = cleanEnvValue(process.env.COC_API_BASE || '');
+  if (!custom) return 'https://api.clashofclans.com/v1';
+
+  // Ensure scheme exists if user pasted domain without https://
+  if (!/^https?:\/\//i.test(custom)) {
+    custom = `https://${custom}`;
+  }
+  custom = custom.replace(/\/+$/, '');
+
+  // Ensure /v1 suffix if user pasted bare proxy origin
+  try {
+    const parsed = new URL(custom);
+    if (parsed.pathname === '' || parsed.pathname === '/') {
+      parsed.pathname = '/v1';
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return custom;
+  }
+}
+
+function cocRequest(urlStr, { method = 'GET', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    let url;
+    try {
+      url = new URL(urlStr);
+    } catch {
+      const err = new Error(
+        `Invalid Clash of Clans API base URL configured (${urlStr}). Expected https://cocproxy.royaleapi.dev/v1 or https://api.clashofclans.com/v1.`
+      );
+      err.status = 500;
+      reject(err);
+      return;
+    }
+
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(url.hostname)) {
+      const err = new Error(
+        `COC_API_BASE must be the proxy URL (https://cocproxy.royaleapi.dev/v1), not the raw IP address (${url.hostname}).`
+      );
+      err.status = 500;
+      reject(err);
+      return;
+    }
+
+    const reqHeaders = {
+      'User-Agent': 'ClashBoards/1.0',
+      ...headers,
+    };
+    if (body) {
+      reqHeaders['Content-Length'] = Buffer.byteLength(body);
+    }
+
+    const req = https.request(
+      {
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port || 443,
+        path: `${url.pathname}${url.search}`,
+        method,
+        headers: reqHeaders,
+        family: 4,
+        timeout: 10000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode || 500;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            async json() {
+              return JSON.parse(text);
+            },
+            async text() {
+              return text;
+            },
+          });
+        });
+      }
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`Request timed out connecting to ${url.hostname}`));
+    });
+
+    req.on('error', (cause) => {
+      const code = cause?.code ? `${cause.code}: ` : '';
+      const err = new Error(
+        `Upstream API connection failed (${url.hostname}): ${code}${cause?.message || 'network error'}`
+      );
+      err.status = 502;
+      reject(err);
+    });
+
+    if (body) req.write(body);
+    req.end();
+  });
 }
 
 /**
@@ -45,7 +152,7 @@ export async function verifyAndFetchPlayer(rawTag, rawPlayerApiToken = '') {
   const playerApiToken =
     typeof rawPlayerApiToken === 'string' ? rawPlayerApiToken.trim() : '';
 
-  const serverBearerToken = process.env.COC_API_TOKEN?.trim();
+  const serverBearerToken = getCocApiToken();
 
   // Demo Mode when no Supercell Developer Bearer Token is configured
   if (!serverBearerToken) {
@@ -79,7 +186,7 @@ export async function verifyAndFetchPlayer(rawTag, rawPlayerApiToken = '') {
 
   // Optional Step 1: Verify the player's in-game API token if supplied
   if (playerApiToken) {
-    const verifyRes = await fetch(
+    const verifyRes = await cocRequest(
       `${cocApiBase}/players/${encodedTag}/verifytoken`,
       {
         method: 'POST',
@@ -118,7 +225,7 @@ export async function verifyAndFetchPlayer(rawTag, rawPlayerApiToken = '') {
   }
 
   // Step 2: Fetch player profile
-  const playerRes = await fetch(`${cocApiBase}/players/${encodedTag}`, {
+  const playerRes = await cocRequest(`${cocApiBase}/players/${encodedTag}`, {
     headers: {
       Authorization: `Bearer ${serverBearerToken}`,
       Accept: 'application/json',
@@ -155,7 +262,7 @@ export async function fetchClanByTag(rawTag) {
     throw err;
   }
 
-  const serverBearerToken = process.env.COC_API_TOKEN?.trim();
+  const serverBearerToken = getCocApiToken();
 
   if (!serverBearerToken) {
     const matchPlayer = Object.values(DEMO_PLAYERS).find(
@@ -209,7 +316,7 @@ export async function fetchClanByTag(rawTag) {
 
   const encodedTag = encodeURIComponent(tag);
   const cocApiBase = getCocApiBase();
-  const clanRes = await fetch(`${cocApiBase}/clans/${encodedTag}`, {
+  const clanRes = await cocRequest(`${cocApiBase}/clans/${encodedTag}`, {
     headers: {
       Authorization: `Bearer ${serverBearerToken}`,
       Accept: 'application/json',

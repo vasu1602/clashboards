@@ -7,6 +7,7 @@ import cors from 'cors';
 import {
   fetchClanByTag,
   getCocApiBase,
+  getCocApiToken,
   verifyAndFetchPlayer,
 } from './cocClient.js';
 import { getDemoPlayerSummaries } from './demoData.js';
@@ -57,11 +58,18 @@ export default function createApiApp() {
   app.use(express.json());
 
   app.get('/api/health', (_req, res) => {
-    const hasToken = Boolean(process.env.COC_API_TOKEN?.trim());
+    const hasToken = Boolean(getCocApiToken());
+    let apiBaseHost = 'api.clashofclans.com';
+    try {
+      apiBaseHost = new URL(getCocApiBase()).hostname;
+    } catch {
+      apiBaseHost = 'invalid';
+    }
     res.json({
       ok: true,
       mode: hasToken ? 'live' : 'demo',
       canConfigureToken: !isHostedReadOnly(),
+      apiBaseHost,
       demoPlayers: getDemoPlayerSummaries(),
     });
   });
