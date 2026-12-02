@@ -3,7 +3,11 @@ import { DEMO_PLAYERS, sanitizeDemoPlayer } from './demoData.js';
 
 function cleanEnvValue(raw) {
   if (typeof raw !== 'string') return '';
-  return raw.trim().replace(/^["']|["']$/g, '').trim();
+  return raw
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/^(?:Value|Token|Key|URL)\s*:\s*/i, '')
+    .trim();
 }
 
 export function getCocApiToken() {
