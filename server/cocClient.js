@@ -75,6 +75,7 @@ function cocRequest(urlStr, { method = 'GET', headers = {}, body = null } = {}) 
         path: `${url.pathname}${url.search}`,
         method,
         headers: reqHeaders,
+        agent: cocHttpsAgent,
         family: 4,
         timeout: 10000,
       },
@@ -450,4 +451,724 @@ export async function searchClans(rawQuery) {
   }
 
   return { source: 'live', items };
+}
+
+// ── Seasonal & Live Rankings (Top Players, Top Clans, Townhalls) ──
+
+const LIVE_RANKINGS_TTL_MS = 5 * 60 * 1000;
+const LOCATIONS_TTL_MS = 24 * 60 * 60 * 1000;
+const CLAN_BADGE_TTL_MS = 30 * 60 * 1000;
+const LEGEND_LEAGUE_ID = '29000022';
+
+const cocHttpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 40,
+  keepAliveMsecs: 30000,
+});
+
+const rankingsState = {
+  latestArchiveId: '',
+  metaCache: null,
+  locationsCache: null,
+  dataCache: new Map(),
+  clanBadges: new Map(),
+  inflight: new Map(),
+  thEpochs: new Map(),
+};
+
+function rememberClanBadge(tag, badgeUrls) {
+  if (!tag || !badgeUrls?.small) return;
+  if (rankingsState.clanBadges.size > 1500) {
+    const firstKey = rankingsState.clanBadges.keys().next().value;
+    if (firstKey) rankingsState.clanBadges.delete(firstKey);
+  }
+  rankingsState.clanBadges.set(tag, {
+    badgeUrls,
+    fetchedAt: Date.now(),
+  });
+}
+
+function getCachedClanBadge(tag) {
+  if (!tag) return null;
+  const entry = rankingsState.clanBadges.get(tag);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > CLAN_BADGE_TTL_MS) {
+    rankingsState.clanBadges.delete(tag);
+    return null;
+  }
+  return entry.badgeUrls;
+}
+
+async function runWithPool(items, concurrency, worker) {
+  let idx = 0;
+  const count = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (idx < items.length) {
+        const current = items[idx++];
+        await worker(current);
+      }
+    })
+  );
+}
+
+function sanitizeLocationId(raw) {
+  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!clean || clean === 'global') return 'global';
+  return /^\d{1,12}$/.test(clean) ? clean : 'global';
+}
+
+function formatSeasonLabel(seasonId) {
+  if (!seasonId || seasonId === 'live') {
+    const now = new Date();
+    const label = now.toLocaleString('en-US', {
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+    return `Live Season (${label})`;
+  }
+
+  // Format v2-2026-11-23T05:00:00Z or 2025-10
+  const v2Match = /^v2-(\d{4}-\d{2}-\d{2})T/i.exec(seasonId);
+  if (v2Match) {
+    const date = new Date(`${v2Match[1]}T00:00:00Z`);
+    if (!Number.isNaN(date.getTime())) {
+      const monthYear = date.toLocaleString('en-US', {
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+      const day = date.getUTCDate();
+      return `${monthYear} Season (Start ${date.toLocaleString('en-US', {
+        month: 'short',
+        timeZone: 'UTC',
+      })} ${day})`;
+    }
+  }
+
+  const ymMatch = /^(\d{4})-(\d{2})$/.exec(seasonId);
+  if (ymMatch) {
+    const date = new Date(`${ymMatch[1]}-${ymMatch[2]}-01T00:00:00Z`);
+    if (!Number.isNaN(date.getTime())) {
+      return `${date.toLocaleString('en-US', {
+        month: 'short',
+        year: 'numeric',
+        timeZone: 'UTC',
+      })} Season`;
+    }
+  }
+
+  return seasonId;
+}
+
+async function cocAuthGet(path) {
+  const token = getCocApiToken();
+  if (!token) {
+    const err = new Error('Server API token not configured.');
+    err.status = 401;
+    throw err;
+  }
+  const base = getCocApiBase();
+  const res = await cocRequest(`${base}${path}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) {
+    const reason = await parseCocError(res);
+    const err = new Error(
+      res.status === 503
+        ? 'Clash of Clans servers are currently in maintenance. Please try again shortly.'
+        : reason
+    );
+    err.status = res.status;
+    throw err;
+  }
+  return res.json();
+}
+
+function clearLiveRankingsCacheOnSeasonChange(newLatestArchiveId) {
+  if (!newLatestArchiveId) return;
+  if (
+    rankingsState.latestArchiveId &&
+    rankingsState.latestArchiveId !== newLatestArchiveId
+  ) {
+    for (const key of rankingsState.dataCache.keys()) {
+      if (key.includes(':live:') || key.startsWith('th:')) {
+        rankingsState.dataCache.delete(key);
+      }
+    }
+  }
+  rankingsState.latestArchiveId = newLatestArchiveId;
+}
+
+function getCachedRanking(key, ttlMs) {
+  const entry = rankingsState.dataCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.fetchedAt > ttlMs) {
+    rankingsState.dataCache.delete(key);
+    return null;
+  }
+  return entry.payload;
+}
+
+function setCachedRanking(key, payload) {
+  if (rankingsState.dataCache.size > 80) {
+    const firstKey = rankingsState.dataCache.keys().next().value;
+    if (firstKey) rankingsState.dataCache.delete(firstKey);
+  }
+  rankingsState.dataCache.set(key, { fetchedAt: Date.now(), payload });
+}
+
+export async function fetchRankingMetadata(forceRefresh = false) {
+  const token = getCocApiToken();
+  const liveSeasonLabel = formatSeasonLabel('live');
+
+  if (!token) {
+    return {
+      source: 'demo',
+      liveSeasonLabel,
+      latestArchiveId: 'demo-season',
+      locations: [{ id: 'global', name: 'Global', isCountry: false }],
+      seasons: [{ id: 'live', label: liveSeasonLabel, isLive: true }],
+      refreshedAt: new Date().toISOString(),
+    };
+  }
+
+  if (
+    !forceRefresh &&
+    rankingsState.metaCache &&
+    Date.now() - rankingsState.metaCache.fetchedAt < LIVE_RANKINGS_TTL_MS
+  ) {
+    return rankingsState.metaCache.payload;
+  }
+
+  const hasFreshLocations =
+    rankingsState.locationsCache &&
+    Date.now() - rankingsState.locationsCache.fetchedAt < LOCATIONS_TTL_MS;
+
+  const [locBody, seasonsBody] = await Promise.all([
+    hasFreshLocations ? Promise.resolve(null) : cocAuthGet('/locations'),
+    cocAuthGet(`/leagues/${LEGEND_LEAGUE_ID}/seasons`).catch(() => ({
+      items: [],
+    })),
+  ]);
+
+  let locations;
+  if (hasFreshLocations) {
+    locations = rankingsState.locationsCache.locations;
+  } else {
+    const rawLocations = Array.isArray(locBody?.items) ? locBody.items : [];
+    const countries = rawLocations
+      .filter((l) => l && l.isCountry && l.name)
+      .sort((a, b) => a.name.localeCompare(b.name));
+    const regions = rawLocations
+      .filter((l) => l && !l.isCountry && l.name)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    locations = [
+      { id: 'global', name: 'Global', isCountry: false },
+      ...countries.map((l) => ({
+        id: String(l.id),
+        name: l.name,
+        countryCode: l.countryCode || '',
+        isCountry: true,
+      })),
+      ...regions.map((l) => ({
+        id: String(l.id),
+        name: l.name,
+        isCountry: false,
+      })),
+    ];
+    rankingsState.locationsCache = { fetchedAt: Date.now(), locations };
+  }
+
+  const rawSeasons = Array.isArray(seasonsBody?.items) ? seasonsBody.items : [];
+  const latestArchiveId = rawSeasons.length
+    ? String(rawSeasons[rawSeasons.length - 1].id || '')
+    : '';
+
+  clearLiveRankingsCacheOnSeasonChange(latestArchiveId);
+
+  const payload = {
+    source: 'live',
+    liveSeasonLabel,
+    latestArchiveId,
+    locations,
+    seasons: [{ id: 'live', label: liveSeasonLabel, isLive: true }],
+    refreshedAt: new Date().toISOString(),
+  };
+
+  rankingsState.metaCache = { fetchedAt: Date.now(), payload };
+  return payload;
+}
+
+export async function fetchPlayerRankings({
+  locationId = 'global',
+  mode = 'home',
+  limit = 100,
+  forceRefresh = false,
+} = {}) {
+  const safeLocation = sanitizeLocationId(locationId);
+  const safeMode = mode === 'builder' ? 'builder' : 'home';
+  const safeLimit = Math.min(200, Math.max(20, Number(limit) || 100));
+
+  const token = getCocApiToken();
+  if (!token) {
+    const items = Object.values(DEMO_PLAYERS)
+      .sort((a, b) => (b.trophies || 0) - (a.trophies || 0))
+      .map((p, idx) => ({
+        rank: idx + 1,
+        previousRank: idx + 1,
+        tag: p.tag,
+        name: p.name,
+        expLevel: p.expLevel,
+        trophies: safeMode === 'builder' ? p.builderBaseTrophies || 0 : p.trophies || 0,
+        builderBaseTrophies: p.builderBaseTrophies || 0,
+        attackWins: p.attackWins || 0,
+        defenseWins: p.defenseWins || 0,
+        clan: p.clan || null,
+        league: p.league || null,
+        leagueTier: p.leagueTier || null,
+        townHallLevel: p.townHallLevel,
+      }));
+    return {
+      source: 'demo',
+      locationId: safeLocation,
+      mode: safeMode,
+      season: 'live',
+      seasonLabel: formatSeasonLabel('live'),
+      latestArchiveId: 'demo-season',
+      items,
+      refreshedAt: new Date().toISOString(),
+    };
+  }
+
+  const cacheKey = `players:${safeLocation}:${safeMode}:live:${safeLimit}`;
+
+  if (!forceRefresh) {
+    const cached = getCachedRanking(cacheKey, LIVE_RANKINGS_TTL_MS);
+    if (cached) return cached;
+  }
+
+  const meta = await fetchRankingMetadata(false);
+
+  const segment =
+    safeMode === 'builder' ? 'players-builder-base' : 'players';
+  const [body] = await Promise.all([
+    cocAuthGet(
+      `/locations/${safeLocation}/rankings/${segment}?limit=${safeLimit}`
+    ),
+    // Pre-populate real clan badges from cached/live top 200 clans (CoC player rankings returns placeholder red/white shields)
+    fetchClanRankings({
+      locationId: safeLocation,
+      mode: safeMode === 'builder' ? 'builder' : 'home',
+      limit: 200,
+      forceRefresh: false,
+    }).catch(() => null),
+  ]);
+
+  const rawItems = Array.isArray(body?.items) ? body.items : [];
+  const missingClanTags = Array.from(
+    new Set(
+      rawItems
+        .map((p) => p?.clan?.tag)
+        .filter((tag) => tag && !getCachedClanBadge(tag))
+    )
+  );
+
+  if (missingClanTags.length > 0) {
+    await runWithPool(missingClanTags, 25, async (clanTag) => {
+      const clanDetail = await cocAuthGet(
+        `/clans/${encodeURIComponent(clanTag)}`
+      ).catch(() => null);
+      if (clanDetail?.tag && clanDetail?.badgeUrls) {
+        rememberClanBadge(clanDetail.tag, clanDetail.badgeUrls);
+      }
+    });
+  }
+
+  const items = rawItems.map((item) =>
+    item?.clan?.tag
+      ? {
+          ...item,
+          clan: {
+            ...item.clan,
+            badgeUrls:
+              getCachedClanBadge(item.clan.tag) || item.clan.badgeUrls || null,
+          },
+        }
+      : item
+  );
+
+  const payload = {
+    source: 'live',
+    locationId: safeLocation,
+    mode: safeMode,
+    season: 'live',
+    seasonLabel: meta.liveSeasonLabel,
+    latestArchiveId: meta.latestArchiveId,
+    items,
+    refreshedAt: new Date().toISOString(),
+  };
+
+  setCachedRanking(cacheKey, payload);
+  return payload;
+}
+
+export async function fetchClanRankings({
+  locationId = 'global',
+  mode = 'home',
+  limit = 100,
+  forceRefresh = false,
+} = {}) {
+  const safeLocation = sanitizeLocationId(locationId);
+  const safeMode =
+    mode === 'builder' || mode === 'capital' ? mode : 'home';
+  const safeLimit = Math.min(200, Math.max(20, Number(limit) || 100));
+
+  const token = getCocApiToken();
+  if (!token) {
+    const seen = new Set();
+    const items = [];
+    for (const p of Object.values(DEMO_PLAYERS)) {
+      if (!p.clan?.tag || seen.has(p.clan.tag)) continue;
+      seen.add(p.clan.tag);
+      items.push({
+        rank: items.length + 1,
+        previousRank: items.length + 1,
+        tag: p.clan.tag,
+        name: p.clan.name,
+        badgeUrls: p.clan.badgeUrls || null,
+        clanLevel: p.clan.clanLevel || 20,
+        members: 42,
+        clanPoints: 48250,
+        clanBuilderBasePoints: 39100,
+        clanCapitalPoints: 3420,
+        location: { name: 'International' },
+      });
+    }
+    return {
+      source: 'demo',
+      locationId: safeLocation,
+      mode: safeMode,
+      season: 'live',
+      seasonLabel: formatSeasonLabel('live'),
+      latestArchiveId: 'demo-season',
+      items,
+      refreshedAt: new Date().toISOString(),
+    };
+  }
+
+  const cacheKey = `clans:${safeLocation}:${safeMode}:${safeLimit}`;
+  if (!forceRefresh) {
+    const cached = getCachedRanking(cacheKey, LIVE_RANKINGS_TTL_MS);
+    if (cached) return cached;
+  }
+
+  const meta = await fetchRankingMetadata(false);
+
+  const segmentMap = {
+    home: 'clans',
+    builder: 'clans-builder-base',
+    capital: 'capitals',
+  };
+
+  const body = await cocAuthGet(
+    `/locations/${safeLocation}/rankings/${segmentMap[safeMode]}?limit=${safeLimit}`
+  );
+
+  const items = Array.isArray(body?.items) ? body.items : [];
+  for (const clan of items) {
+    if (clan?.tag && clan?.badgeUrls) {
+      rememberClanBadge(clan.tag, clan.badgeUrls);
+    }
+  }
+
+  const payload = {
+    source: 'live',
+    locationId: safeLocation,
+    mode: safeMode,
+    season: 'live',
+    seasonLabel: meta.liveSeasonLabel,
+    latestArchiveId: meta.latestArchiveId,
+    items,
+    refreshedAt: new Date().toISOString(),
+  };
+
+  setCachedRanking(cacheKey, payload);
+  return payload;
+}
+
+function buildTownHallPayload(
+  playerMap,
+  meta,
+  safeLocation,
+  { deepPending = false } = {}
+) {
+  const byTh = new Map();
+  for (const player of playerMap.values()) {
+    if (!byTh.has(player.townHallLevel)) {
+      byTh.set(player.townHallLevel, []);
+    }
+    byTh.get(player.townHallLevel).push(player);
+  }
+
+  const townHalls = Array.from(byTh.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([level, list]) => {
+      list.sort(
+        (a, b) =>
+          (b.trophies || 0) - (a.trophies || 0) ||
+          (b.donations || 0) - (a.donations || 0) ||
+          (b.expLevel || 0) - (a.expLevel || 0)
+      );
+      return {
+        level,
+        count: list.length,
+        topTrophies: list[0]?.trophies || 0,
+        players: list.slice(0, 100),
+      };
+    });
+
+  return {
+    source: 'live',
+    locationId: safeLocation,
+    season: 'live',
+    seasonLabel: meta.liveSeasonLabel,
+    latestArchiveId: meta.latestArchiveId,
+    deepPending,
+    townHalls,
+    refreshedAt: new Date().toISOString(),
+  };
+}
+
+function addClanRosterToMap(detail, clan, playerMap) {
+  if (detail?.tag && (detail.badgeUrls || clan.badgeUrls)) {
+    rememberClanBadge(detail.tag, detail.badgeUrls || clan.badgeUrls);
+  }
+  const members = Array.isArray(detail?.memberList) ? detail.memberList : [];
+  for (const m of members) {
+    if (!m?.tag) continue;
+    const th = Number(m.townHallLevel) || 0;
+    if (!th) continue;
+    if (!playerMap.has(m.tag)) {
+      playerMap.set(m.tag, {
+        tag: m.tag,
+        name: m.name,
+        townHallLevel: th,
+        expLevel: m.expLevel || 0,
+        trophies: m.trophies || 0,
+        donations: m.donations || 0,
+        clan: {
+          tag: detail.tag,
+          name: detail.name,
+          badgeUrls: detail.badgeUrls || clan.badgeUrls || null,
+        },
+        leagueTier: m.leagueTier || null,
+        seasonRank: null,
+      });
+    }
+  }
+}
+
+export async function fetchTownHallRankings({
+  locationId = 'global',
+  forceRefresh = false,
+} = {}) {
+  const safeLocation = sanitizeLocationId(locationId);
+  const token = getCocApiToken();
+
+  if (!token) {
+    const byTh = new Map();
+    for (const p of Object.values(DEMO_PLAYERS)) {
+      const th = Number(p.townHallLevel) || 0;
+      if (!th) continue;
+      if (!byTh.has(th)) byTh.set(th, []);
+      byTh.get(th).push({
+        tag: p.tag,
+        name: p.name,
+        townHallLevel: th,
+        trophies: p.trophies || 0,
+        donations: p.donations || 0,
+        expLevel: p.expLevel || 0,
+        clan: p.clan || null,
+        leagueTier: p.leagueTier || null,
+      });
+    }
+    const townHalls = Array.from(byTh.entries())
+      .sort((a, b) => b[0] - a[0])
+      .map(([level, list]) => {
+        list.sort((a, b) => (b.trophies || 0) - (a.trophies || 0));
+        return {
+          level,
+          count: list.length,
+          topTrophies: list[0]?.trophies || 0,
+          players: list,
+        };
+      });
+    return {
+      source: 'demo',
+      locationId: safeLocation,
+      season: 'live',
+      seasonLabel: formatSeasonLabel('live'),
+      latestArchiveId: 'demo-season',
+      deepPending: false,
+      townHalls,
+      refreshedAt: new Date().toISOString(),
+    };
+  }
+
+  const cacheKey = `th:${safeLocation}:live`;
+  if (!forceRefresh) {
+    const cached = getCachedRanking(cacheKey, LIVE_RANKINGS_TTL_MS);
+    if (cached) return cached;
+  }
+
+  if (rankingsState.inflight.has(cacheKey)) {
+    return rankingsState.inflight.get(cacheKey);
+  }
+
+  const task = (async () => {
+    const epoch = (rankingsState.thEpochs.get(safeLocation) || 0) + 1;
+    rankingsState.thEpochs.set(safeLocation, epoch);
+
+    const meta = await fetchRankingMetadata(false);
+    const playerMap = new Map();
+
+    // Stage 1 (Fast Core): top 15 players + top 35 clans per leaderboard (~100 clans via 25-worker pool)
+    const [playerListRes, homeRes, capRes, bbRes] = await Promise.all([
+      fetchPlayerRankings({
+        locationId: safeLocation,
+        mode: 'home',
+        limit: 20,
+        forceRefresh,
+      }).catch(() => ({ items: [] })),
+      fetchClanRankings({
+        locationId: safeLocation,
+        mode: 'home',
+        limit: 160,
+        forceRefresh,
+      }).catch(() => ({ items: [] })),
+      fetchClanRankings({
+        locationId: safeLocation,
+        mode: 'capital',
+        limit: 160,
+        forceRefresh,
+      }).catch(() => ({ items: [] })),
+      fetchClanRankings({
+        locationId: safeLocation,
+        mode: 'builder',
+        limit: 160,
+        forceRefresh,
+      }).catch(() => ({ items: [] })),
+    ]);
+
+    const stage1Clans = new Map();
+    const stage2Clans = new Map();
+    const addStage = (items, stage1Limit) => {
+      (items || []).forEach((c, idx) => {
+        if (!c?.tag) return;
+        if (idx < stage1Limit) {
+          if (!stage1Clans.has(c.tag)) stage1Clans.set(c.tag, c);
+        } else if (!stage1Clans.has(c.tag) && !stage2Clans.has(c.tag)) {
+          stage2Clans.set(c.tag, c);
+        }
+      });
+    };
+    addStage(homeRes.items, 30);
+    addStage(capRes.items, 30);
+    addStage(bbRes.items, 30);
+
+    const topPlayers = (playerListRes.items || []).slice(0, 15);
+    const stage1Work = [
+      ...topPlayers.map((entry) => ({ kind: 'player', entry })),
+      ...Array.from(stage1Clans.values()).map((clan) => ({
+        kind: 'clan',
+        clan,
+      })),
+    ];
+
+    await runWithPool(stage1Work, 25, async (job) => {
+      if (job.kind === 'player') {
+        const entry = job.entry;
+        const detail = await cocAuthGet(
+          `/players/${encodeURIComponent(entry.tag)}`
+        ).catch(() => null);
+        const th = Number(detail?.townHallLevel) || 0;
+        if (!th) return;
+        if (detail?.clan?.tag && detail?.clan?.badgeUrls) {
+          rememberClanBadge(detail.clan.tag, detail.clan.badgeUrls);
+        }
+        const resolvedClan = detail?.clan || entry.clan || null;
+        playerMap.set(entry.tag, {
+          tag: entry.tag,
+          name: entry.name || detail.name,
+          townHallLevel: th,
+          expLevel: detail?.expLevel ?? entry.expLevel ?? 0,
+          trophies: entry.trophies ?? detail?.trophies ?? 0,
+          donations: detail?.donations ?? 0,
+          clan: resolvedClan
+            ? {
+                ...resolvedClan,
+                badgeUrls:
+                  getCachedClanBadge(resolvedClan.tag) ||
+                  resolvedClan.badgeUrls ||
+                  null,
+              }
+            : null,
+          leagueTier: entry.leagueTier || detail?.leagueTier || null,
+          seasonRank: entry.rank || null,
+        });
+      } else {
+        const detail = await cocAuthGet(
+          `/clans/${encodeURIComponent(job.clan.tag)}`
+        ).catch(() => null);
+        if (detail) addClanRosterToMap(detail, job.clan, playerMap);
+      }
+    });
+
+    const stage2List = Array.from(stage2Clans.values());
+    const fastPayload = buildTownHallPayload(playerMap, meta, safeLocation, {
+      deepPending: stage2List.length > 0,
+    });
+    setCachedRanking(cacheKey, fastPayload);
+
+    // Stage 2 (Background Deep Enrichment): scan remaining clans without blocking UI
+    if (stage2List.length > 0) {
+      runWithPool(stage2List, 25, async (clan) => {
+        if (rankingsState.thEpochs.get(safeLocation) !== epoch) return;
+        const detail = await cocAuthGet(
+          `/clans/${encodeURIComponent(clan.tag)}`
+        ).catch(() => null);
+        if (detail && rankingsState.thEpochs.get(safeLocation) === epoch) {
+          addClanRosterToMap(detail, clan, playerMap);
+        }
+      })
+        .then(() => {
+          if (rankingsState.thEpochs.get(safeLocation) !== epoch) return;
+          const deepPayload = buildTownHallPayload(
+            playerMap,
+            meta,
+            safeLocation,
+            { deepPending: false }
+          );
+          setCachedRanking(cacheKey, deepPayload);
+        })
+        .catch(() => {
+          // keep fastPayload cached on background error
+        });
+    }
+
+    return fastPayload;
+  })();
+
+  rankingsState.inflight.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    rankingsState.inflight.delete(cacheKey);
+  }
 }

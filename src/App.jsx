@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Shield, User } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeftRight, ChevronDown, Menu, Shield, Trophy, User } from 'lucide-react';
 import HeaderBar from './components/HeaderBar.jsx';
 import VerificationGate from './components/VerificationGate.jsx';
 import PlayerHeroBanner from './components/PlayerHeroBanner.jsx';
@@ -10,6 +10,7 @@ import ApiSetupModal from './components/ApiSetupModal.jsx';
 import ClanProfilePage from './components/ClanProfilePage.jsx';
 import ClanSearchView from './components/ClanSearchView.jsx';
 import CompareView from './components/CompareView.jsx';
+import TopRankingsView from './components/TopRankingsView.jsx';
 import VillageImportModal from './components/VillageImportModal.jsx';
 import { categorizePlayerUnits } from './data/cocCatalog.js';
 import {
@@ -22,6 +23,13 @@ const BOOKMARKS_KEY = 'clashpulse_saved_players_v1';
 const ACTIVE_SESSION_KEY = 'clashboards_last_verified_v1';
 const THEME_KEY = 'clashboards_theme_v1';
 const VILLAGE_EXPORTS_KEY = 'clashboards_village_exports_v1';
+
+// Extra categorized sections inside the navigation dropdown beside Compare
+const TOP_RANKINGS_ITEMS = [
+  { id: 'top-players', label: 'Top Players' },
+  { id: 'top-clans', label: 'Top Clans' },
+  { id: 'top-townhalls', label: 'Townhalls' },
+];
 
 function readJsonStorage(key, fallback) {
   try {
@@ -87,6 +95,9 @@ export default function App() {
   const [clanSearchLoading, setClanSearchLoading] = useState(false);
   const [clanSearchError, setClanSearchError] = useState('');
   const [clanHasSearched, setClanHasSearched] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [topRankingsExpanded, setTopRankingsExpanded] = useState(true);
+  const moreMenuRef = useRef(null);
   const [theme, setTheme] = useState(readSavedTheme);
 
   useEffect(() => {
@@ -213,7 +224,28 @@ export default function App() {
     writeJsonStorage(ACTIVE_SESSION_KEY, null);
   }
 
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    function handlePointerDown(event) {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(event.target)) {
+        setMoreMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        setMoreMenuOpen(false);
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [moreMenuOpen]);
+
   function handleSelectSection(section) {
+    setMoreMenuOpen(false);
     if (section === 'clan') {
       if (activeSection === 'clan' && selectedClan) {
         setSelectedClan(null);
@@ -222,11 +254,27 @@ export default function App() {
       setActiveSection('clan');
     } else if (section === 'compare') {
       setActiveSection('compare');
+    } else if (
+      section === 'top-players' ||
+      section === 'top-clans' ||
+      section === 'top-townhalls'
+    ) {
+      setActiveSection(section);
     } else {
       setActiveSection('player');
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
+
+  const handleInspectRankedPlayer = useCallback(
+    (tag) => {
+      if (!tag) return;
+      setActiveSection('player');
+      handleVerify(tag, '');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [handleVerify]
+  );
 
   const handleSearchClans = useCallback(async (rawQuery) => {
     const q = typeof rawQuery === 'string' ? rawQuery.trim() : '';
@@ -255,6 +303,8 @@ export default function App() {
     setClanError('');
     if (clanReturnSection === 'player') {
       setActiveSection('player');
+    } else if (clanReturnSection?.startsWith('top-')) {
+      setActiveSection(clanReturnSection);
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [clanReturnSection]);
@@ -456,9 +506,80 @@ export default function App() {
             <span>Compare</span>
           </span>
         </button>
+
+        <div className="primary-mode-more-wrap" ref={moreMenuRef}>
+          <button
+            type="button"
+            className={`primary-mode-more-btn ${moreMenuOpen ? 'open' : ''} ${activeSection.startsWith('top-') ? 'active' : ''}`}
+            onClick={() => setMoreMenuOpen((prev) => !prev)}
+            aria-expanded={moreMenuOpen}
+            aria-haspopup="menu"
+            aria-label="More sections"
+            title="More sections"
+          >
+            <Menu size={16} aria-hidden="true" />
+            <ChevronDown
+              size={14}
+              className={`primary-mode-chevron ${moreMenuOpen ? 'open' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+
+          {moreMenuOpen && (
+            <div
+              className="primary-mode-dropdown"
+              role="menu"
+              aria-label="More sections menu"
+            >
+              <button
+                type="button"
+                className="primary-mode-dropdown-cat-btn"
+                onClick={() => setTopRankingsExpanded((prev) => !prev)}
+                aria-expanded={topRankingsExpanded}
+              >
+                <span className="primary-mode-dropdown-cat-title">
+                  <Trophy size={14} aria-hidden="true" />
+                  <span>Top Rankings</span>
+                </span>
+                <ChevronDown
+                  size={14}
+                  className={`primary-mode-chevron ${topRankingsExpanded ? 'open' : ''}`}
+                  aria-hidden="true"
+                />
+              </button>
+
+              {topRankingsExpanded && (
+                <div className="primary-mode-dropdown-sublist">
+                  {TOP_RANKINGS_ITEMS.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      className={`primary-mode-dropdown-item ${activeSection === item.id ? 'active' : ''}`}
+                      onClick={() => handleSelectSection(item.id)}
+                    >
+                      <span>
+                        {idx + 1}. {item.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </nav>
 
-      {activeSection === 'compare' ? (
+      {activeSection.startsWith('top-') ? (
+        <TopRankingsView
+          category={activeSection}
+          onCategoryChange={handleSelectSection}
+          onSelectPlayer={handleInspectRankedPlayer}
+          onSelectClan={(clan) =>
+            handleOpenClanDetails(clan, false, activeSection)
+          }
+        />
+      ) : activeSection === 'compare' ? (
         <CompareView
           initialPlayerA={player}
           bookmarks={bookmarks}
@@ -470,7 +591,9 @@ export default function App() {
             backLabel={
               clanReturnSection === 'player' && player
                 ? `Back to ${player.name}`
-                : 'Back to Clan Search'
+                : clanReturnSection?.startsWith('top-')
+                  ? 'Back to Top Rankings'
+                  : 'Back to Clan Search'
             }
             basicClan={selectedClan}
             clanDetails={clanCache[selectedClan.tag] || null}

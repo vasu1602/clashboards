@@ -6,6 +6,10 @@ import express from 'express';
 import cors from 'cors';
 import {
   fetchClanByTag,
+  fetchClanRankings,
+  fetchPlayerRankings,
+  fetchRankingMetadata,
+  fetchTownHallRankings,
   getCocApiBase,
   getCocApiToken,
   searchClans,
@@ -186,6 +190,68 @@ export default function createApiApp() {
       const status = err.status || 500;
       res.status(status).json({
         error: err.message || 'Failed to fetch clan details',
+      });
+    }
+  });
+
+  app.get('/api/rankings/meta', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await fetchRankingMetadata(force);
+      res.json(result);
+    } catch (err) {
+      const status = err.status || 500;
+      res.status(status).json({
+        error: err.message || 'Failed to fetch Clash of Clans season metadata',
+      });
+    }
+  });
+
+  app.get('/api/rankings/players', async (req, res) => {
+    try {
+      const result = await fetchPlayerRankings({
+        locationId: req.query.locationId,
+        mode: req.query.mode,
+        limit: req.query.limit,
+        forceRefresh: req.query.refresh === '1' || req.query.refresh === 'true',
+      });
+      res.json(result);
+    } catch (err) {
+      const status = err.status || 500;
+      res.status(status).json({
+        error: err.message || 'Failed to fetch top player rankings',
+      });
+    }
+  });
+
+  app.get('/api/rankings/clans', async (req, res) => {
+    try {
+      const result = await fetchClanRankings({
+        locationId: req.query.locationId,
+        mode: req.query.mode,
+        limit: req.query.limit,
+        forceRefresh: req.query.refresh === '1' || req.query.refresh === 'true',
+      });
+      res.json(result);
+    } catch (err) {
+      const status = err.status || 500;
+      res.status(status).json({
+        error: err.message || 'Failed to fetch top clan rankings',
+      });
+    }
+  });
+
+  app.get('/api/rankings/townhalls', async (req, res) => {
+    try {
+      const result = await fetchTownHallRankings({
+        locationId: req.query.locationId,
+        forceRefresh: req.query.refresh === '1' || req.query.refresh === 'true',
+      });
+      res.json(result);
+    } catch (err) {
+      const status = err.status || 500;
+      res.status(status).json({
+        error: err.message || 'Failed to fetch Town Hall rankings',
       });
     }
   });

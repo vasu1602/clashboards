@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   Copy,
   Loader2,
@@ -14,8 +16,8 @@ import { formatCompact, formatRole } from '../data/cocCatalog.js';
 import {
   getPlayerLabelIconUrl,
   getTownHallIconUrl,
-  HERO_BACKDROP_URL,
 } from '../data/cocIcons.js';
+import HeroBackdropSlideshow from './HeroBackdropSlideshow.jsx';
 
 function formatClanType(type) {
   switch (type) {
@@ -74,12 +76,131 @@ const ROLE_PRIORITY = {
 };
 
 const SORT_OPTIONS = [
-  { id: 'trophies', label: 'Trophies', desc: 'Trophies & clan rank' },
-  { id: 'role', label: 'Role', desc: 'Role (Leader → Member)' },
-  { id: 'townHall', label: 'Town Hall', desc: 'Highest Town Hall level' },
-  { id: 'donations', label: 'Donations', desc: 'Most troops donated' },
-  { id: 'received', label: 'Received', desc: 'Most troops received' },
+  {
+    id: 'leagueTrophies',
+    label: 'Highest League & Trophies',
+    desc: 'Highest Ranked League & Trophies',
+  },
+  { id: 'trophies', label: 'Highest Trophies', desc: 'Highest Trophies & clan rank' },
+  { id: 'role', label: 'Highest Role', desc: 'Highest Role (Leader → Member)' },
+  { id: 'townHall', label: 'Highest Town Hall', desc: 'Highest Town Hall level' },
+  { id: 'donations', label: 'Most Donations', desc: 'Most troops donated' },
+  { id: 'received', label: 'Most Received', desc: 'Most troops received' },
 ];
+
+function getMemberLeagueScore(member) {
+  const tierId = Number(member?.leagueTier?.id) || 0;
+  if (tierId > 0) return tierId;
+  const legacyId = Number(member?.league?.id) || 0;
+  return legacyId > 29000000 ? legacyId : 0;
+}
+
+function ClanSortSelector({ value, onChange }) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const wrapRef = useRef(null);
+
+  const currentIdx = Math.max(
+    0,
+    SORT_OPTIONS.findIndex((o) => o.id === value)
+  );
+  const activeOption = SORT_OPTIONS[currentIdx] || SORT_OPTIONS[0];
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function handlePointerDown(event) {
+      if (wrapRef.current && !wrapRef.current.contains(event.target)) {
+        setMenuOpen(false);
+      }
+    }
+    function handleKeyDown(event) {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  function cycleOption(delta) {
+    const nextIdx =
+      (currentIdx + delta + SORT_OPTIONS.length) % SORT_OPTIONS.length;
+    onChange(SORT_OPTIONS[nextIdx].id);
+  }
+
+  return (
+    <div
+      className="clan-sort-vertical"
+      ref={wrapRef}
+      role="group"
+      aria-label="Sort clan members"
+    >
+      <div className="clan-sort-arrows-col">
+        <button
+          type="button"
+          className="clan-sort-arrow-btn"
+          onClick={() => cycleOption(-1)}
+          aria-label="Previous sort option"
+          title="Previous sort option"
+        >
+          <ArrowUp size={13} aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          className="clan-sort-arrow-btn"
+          onClick={() => cycleOption(1)}
+          aria-label="Next sort option"
+          title="Next sort option"
+        >
+          <ArrowDown size={13} aria-hidden="true" />
+        </button>
+      </div>
+
+      <button
+        type="button"
+        className={`clan-sort-pill-btn ${menuOpen ? 'open' : ''}`}
+        onClick={() => setMenuOpen((prev) => !prev)}
+        aria-expanded={menuOpen}
+        aria-haspopup="listbox"
+        aria-label={`Sort order: ${activeOption.label}`}
+      >
+        <span>{activeOption.label}</span>
+      </button>
+
+      {menuOpen && (
+        <div
+          className="clan-sort-popover"
+          role="listbox"
+          aria-label="Choose member sort order"
+        >
+          {SORT_OPTIONS.map((opt) => {
+            const isSelected = opt.id === value;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`clan-sort-option ${isSelected ? 'selected' : ''}`}
+                onClick={() => {
+                  onChange(opt.id);
+                  setMenuOpen(false);
+                }}
+              >
+                <span>{opt.label}</span>
+                {isSelected && <Check size={14} aria-hidden="true" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function ClanProfilePage({
   playerName,
@@ -92,8 +213,7 @@ export default function ClanProfilePage({
   onBack,
 }) {
   const [copied, setCopied] = useState(false);
-  const [sceneryFailed, setSceneryFailed] = useState(false);
-  const [sortBy, setSortBy] = useState('trophies');
+  const [sortBy, setSortBy] = useState('leagueTrophies');
 
   const clan = clanDetails || basicClan;
 
@@ -113,6 +233,13 @@ export default function ClanProfilePage({
       (Number(a.clanRank) || 999) - (Number(b.clanRank) || 999);
 
     list.sort((a, b) => {
+      if (sortBy === 'leagueTrophies') {
+        const lDiff = getMemberLeagueScore(b) - getMemberLeagueScore(a);
+        if (lDiff !== 0) return lDiff;
+        const trDiff = (Number(b.trophies) || 0) - (Number(a.trophies) || 0);
+        if (trDiff !== 0) return trDiff;
+        return byRank(a, b);
+      }
       if (sortBy === 'role') {
         const ra = ROLE_PRIORITY[a.role] ?? 4;
         const rb = ROLE_PRIORITY[b.role] ?? 4;
@@ -187,15 +314,7 @@ export default function ClanProfilePage({
 
       {/* Full-Width Clan Showcase Hero */}
       <section className="hero-banner hero-showcase" aria-label={`${clan.name} Overview`}>
-        {!sceneryFailed && (
-          <img
-            src={HERO_BACKDROP_URL}
-            alt=""
-            aria-hidden="true"
-            className="hero-scenery-bg"
-            onError={() => setSceneryFailed(true)}
-          />
-        )}
+        <HeroBackdropSlideshow />
 
         <div className="hero-showcase-inner">
           <div className="hero-top">
@@ -361,7 +480,7 @@ export default function ClanProfilePage({
       {/* Full-Width Members Roster Panel */}
       {clanDetails && memberList.length > 0 && (
         <section className="panel" aria-label="Clan Members">
-          <div className="panel-header">
+          <div className="panel-header clan-members-header">
             <div>
               <h3 className="panel-title tabular">
                 Clan Members ({memberList.length}/50)
@@ -371,32 +490,7 @@ export default function ClanProfilePage({
               </p>
             </div>
 
-            <div className="clan-sort-scroll">
-              <div
-                className="segmented-control clan-sort-control"
-                role="group"
-                aria-label="Sort clan members"
-              >
-                {SORT_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className={`segment-btn ${sortBy === opt.id ? 'active' : ''}`}
-                    onClick={(e) => {
-                      setSortBy(opt.id);
-                      e.currentTarget.scrollIntoView({
-                        behavior: 'smooth',
-                        inline: 'nearest',
-                        block: 'nearest',
-                      });
-                    }}
-                    aria-pressed={sortBy === opt.id}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <ClanSortSelector value={sortBy} onChange={setSortBy} />
           </div>
 
           <div className="clan-roster-list">
@@ -444,6 +538,27 @@ export default function ClanProfilePage({
                     </div>
 
                     <div className="clan-roster-trophies">
+                      {(member.leagueTier?.iconUrls?.small ||
+                        member.league?.iconUrls?.small) && (
+                        <img
+                          src={
+                            member.leagueTier?.iconUrls?.small ||
+                            member.league?.iconUrls?.small
+                          }
+                          alt={
+                            member.leagueTier?.name ||
+                            member.league?.name ||
+                            'League'
+                          }
+                          title={
+                            member.leagueTier?.name ||
+                            member.league?.name ||
+                            'Unranked'
+                          }
+                          className="clan-league-mini"
+                          loading="lazy"
+                        />
+                      )}
                       <Trophy size={13} aria-hidden="true" />
                       <span>{Number(member.trophies || 0).toLocaleString()}</span>
                     </div>

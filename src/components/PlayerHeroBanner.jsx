@@ -14,8 +14,8 @@ import { formatRole } from '../data/cocCatalog.js';
 import {
   getPlayerLabelIconUrl,
   getTownHallIconUrl,
-  HERO_BACKDROP_URL,
 } from '../data/cocIcons.js';
+import HeroBackdropSlideshow from './HeroBackdropSlideshow.jsx';
 import { formatDuration } from '../data/upgradeLookup.js';
 
 function LabelBadge({ label }) {
@@ -51,7 +51,6 @@ export default function PlayerHeroBanner({
 }) {
   const [copied, setCopied] = useState(false);
   const [thImgFailed, setThImgFailed] = useState(false);
-  const [sceneryFailed, setSceneryFailed] = useState(false);
 
   async function handleCopyTag() {
     try {
@@ -92,15 +91,7 @@ export default function PlayerHeroBanner({
 
   return (
     <section className="hero-banner hero-showcase" aria-label="Player Profile">
-      {!sceneryFailed && (
-        <img
-          src={HERO_BACKDROP_URL}
-          alt=""
-          aria-hidden="true"
-          className="hero-scenery-bg"
-          onError={() => setSceneryFailed(true)}
-        />
-      )}
+      <HeroBackdropSlideshow />
 
       <div className="hero-showcase-inner">
         <div className="hero-top">

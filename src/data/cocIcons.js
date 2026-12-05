@@ -81,4 +81,21 @@ export function getPlayerLabelIconUrl(labelName) {
   return slug ? `${ASSETS_BASE}/player_labels/${slug}.webp` : '';
 }
 
-export const HERO_BACKDROP_URL = `${ASSETS_BASE}/landscape/cwl-landscape.png`;
+export const HERO_BACKDROP_URLS = [
+  `${ASSETS_BASE}/clashking/landscapes/cwl-landscape.webp`,
+  `${ASSETS_BASE}/landscape/dragon-landscape.png`,
+  `${ASSETS_BASE}/clashking/landscapes/legend-landscape.webp`,
+  `${ASSETS_BASE}/clashking/landscapes/clan-capital-landscape.webp`,
+  `${ASSETS_BASE}/clashking/landscapes/clan-landscape.webp`,
+  `${ASSETS_BASE}/clashking/landscapes/builder-landscape.webp`,
+  `${ASSETS_BASE}/clashking/landscapes/achievement-landscape.webp`,
+  `${ASSETS_BASE}/clashking/landscapes/war-landscape.webp`,
+  `${ASSETS_BASE}/clashking/headers/clan-clearing-v5-dark.webp`,
+  `${ASSETS_BASE}/clashking/headers/legends-pekka-classic-v1.webp`,
+  `${ASSETS_BASE}/clashking/headers/library-barbarians.webp`,
+  `${ASSETS_BASE}/clashking/headers/player-electro-dragon-quiet-v3.webp`,
+  `${ASSETS_BASE}/clashking/headers/assets-goblin-v2.webp`,
+  `${ASSETS_BASE}/clashking/headers/todo/builder-meeting.jpg`,
+];
+
+export const HERO_BACKDROP_URL = HERO_BACKDROP_URLS[0];
