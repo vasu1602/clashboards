@@ -18,12 +18,6 @@ import {
 import { formatCompact } from '../data/cocCatalog.js';
 import { getTownHallIconUrl } from '../data/cocIcons.js';
 
-const CATEGORY_TABS = [
-  { id: 'top-players', label: 'Top Players' },
-  { id: 'top-clans', label: 'Top Clans' },
-  { id: 'top-townhalls', label: 'Townhalls' },
-];
-
 const PLAYER_MODES = [
   { id: 'home', label: 'Home Village' },
   { id: 'builder', label: 'Builder Base' },
@@ -324,7 +318,6 @@ function LocationDropdown({ locations, value, onChange }) {
 
 export default function TopRankingsView({
   category,
-  onCategoryChange,
   onSelectPlayer,
   onSelectClan,
 }) {
@@ -581,25 +574,6 @@ export default function TopRankingsView({
             />
             <span>{loading || refreshing ? 'Syncing...' : 'Refresh'}</span>
           </button>
-        </div>
-
-        <div className="rankings-category-bar" role="tablist" aria-label="Top Rankings sections">
-          {CATEGORY_TABS.map((tab, idx) => {
-            const isActive = category === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                className={`rankings-category-btn ${isActive ? 'active' : ''}`}
-                onClick={() => onCategoryChange(tab.id)}
-              >
-                <span className="rankings-category-num">{idx + 1}.</span>
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
         </div>
 
         <div className="rankings-filters-bar">

@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
+  CheckCircle2,
   Eye,
   EyeOff,
+  FileUp,
   Hash,
   KeyRound,
   Loader2,
@@ -22,24 +24,49 @@ export default function VerificationGate({
 }) {
   const [tag, setTag] = useState('');
   const [apiToken, setApiToken] = useState('');
+  const [villageJson, setVillageJson] = useState('');
+  const [jsonFileName, setJsonFileName] = useState('');
+  const [localError, setLocalError] = useState('');
   const [showToken, setShowToken] = useState(false);
+  const fileInputRef = useRef(null);
 
   function handleSubmit(e) {
     e.preventDefault();
-    onVerify(tag, apiToken);
+    setLocalError('');
+    if (!tag.trim() || !apiToken.trim() || !villageJson.trim()) {
+      setLocalError('Player Tag, In-Game API Token, and Village JSON are all required.');
+      return;
+    }
+    onVerify(tag, apiToken, { rawVillageJson: villageJson.trim() });
+  }
+
+  async function handleFileSelect(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLocalError('');
+    try {
+      const text = await file.text();
+      setVillageJson(text);
+      setJsonFileName(file.name);
+    } catch {
+      setLocalError('Could not read the selected .json file.');
+    } finally {
+      e.target.value = '';
+    }
   }
 
   function fillDemoAccount(demo) {
+    setLocalError('');
     setTag(demo.tag);
     setApiToken(demo.verifyToken || '');
   }
 
   function handleSelectBookmark(bm) {
+    setLocalError('');
     setTag(bm.tag);
-    const savedTok = bm.apiToken || '';
-    setApiToken(savedTok);
-    onVerify(bm.tag, savedTok);
   }
+
+  const activeError = localError || error;
 
   return (
     <section className="verify-shell" aria-label="Player Lookup">
@@ -52,11 +79,11 @@ export default function VerificationGate({
           </p>
         </div>
 
-        {error && (
+        {activeError && (
           <div className="status-banner error" role="alert">
             <AlertCircle size={18} style={{ flexShrink: 0, marginTop: 2 }} />
             <div>
-              <div>{error}</div>
+              <div>{activeError}</div>
               {apiMode === 'demo' && canConfigureToken && (
                 <button
                   type="button"
@@ -103,7 +130,7 @@ export default function VerificationGate({
 
           <div className="field-block">
             <label htmlFor="player-api-input" className="field-label">
-              In-Game API Token (Optional)
+              In-Game API Token
             </label>
             <div className="input-with-icon">
               <KeyRound size={16} className="field-icon" />
@@ -111,9 +138,10 @@ export default function VerificationGate({
                 id="player-api-input"
                 type={showToken ? 'text' : 'password'}
                 className="verify-input tabular"
-                placeholder="Optional: verify ownership"
+                placeholder="Required: verify ownership from CoC Settings"
                 value={apiToken}
                 onChange={(e) => setApiToken(e.target.value)}
+                required
                 autoComplete="off"
                 style={{ paddingRight: 48 }}
               />
@@ -127,15 +155,63 @@ export default function VerificationGate({
               </button>
             </div>
             <p className="field-hint">
-              Leave blank to scan using your Player Tag, or add your API Token
-              from Clash of Clans Settings to mark as verified.
+              Required from Clash of Clans Settings → More Settings. Not saved in browser storage since tokens keep changing.
+            </p>
+          </div>
+
+          <div className="field-block">
+            <label htmlFor="player-village-json" className="field-label">
+              Village Export JSON
+            </label>
+            <div className="file-upload-row" style={{ marginBottom: 8 }}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="file-input-hidden"
+                onChange={handleFileSelect}
+                aria-label="Upload village JSON file"
+              />
+              <button
+                type="button"
+                className="btn-outline"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <FileUp size={16} />
+                <span>Choose .json File</span>
+              </button>
+
+              {villageJson.trim() && (
+                <span className="wc-sync-badge" style={{ marginLeft: 4 }}>
+                  <CheckCircle2 size={14} aria-hidden="true" />
+                  <span>{jsonFileName || 'JSON loaded'}</span>
+                </span>
+              )}
+            </div>
+
+            <textarea
+              id="player-village-json"
+              rows={3}
+              className="modal-textarea tabular"
+              placeholder='Required: upload .json above or paste exported JSON here ({"tag":"#...","buildings":[...]})'
+              value={villageJson}
+              onChange={(e) => {
+                setVillageJson(e.target.value);
+                if (!e.target.value.trim()) setJsonFileName('');
+              }}
+              required
+            />
+            <p className="field-hint">
+              Required in-game export (Settings → More Settings → Export Village Data) for live wall and building levels. Not saved in local storage.
             </p>
           </div>
 
           <button
             type="submit"
             className="btn-primary verify-submit"
-            disabled={loading || !tag.trim()}
+            disabled={
+              loading || !tag.trim() || !apiToken.trim() || !villageJson.trim()
+            }
           >
             {loading && <Loader2 size={16} className="spin" />}
             <span>{loading ? 'Loading base...' : 'Scan Base'}</span>
@@ -162,7 +238,7 @@ export default function VerificationGate({
                     </div>
                     <div className="demo-account-creds tabular">
                       <span>{bm.tag}</span>
-                      <span>Open</span>
+                      <span>Fill tag</span>
                     </div>
                   </button>
                   <button

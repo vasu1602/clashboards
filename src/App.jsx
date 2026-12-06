@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftRight, ChevronDown, Menu, Shield, Trophy, User } from 'lucide-react';
+import { ArrowLeftRight, Calculator, ChevronDown, Menu, Shield, Trophy, User } from 'lucide-react';
 import HeaderBar from './components/HeaderBar.jsx';
 import VerificationGate from './components/VerificationGate.jsx';
 import PlayerHeroBanner from './components/PlayerHeroBanner.jsx';
@@ -12,6 +12,7 @@ import ClanSearchView from './components/ClanSearchView.jsx';
 import CompareView from './components/CompareView.jsx';
 import TopRankingsView from './components/TopRankingsView.jsx';
 import VillageImportModal from './components/VillageImportModal.jsx';
+import WallCalculatorView from './components/WallCalculatorView.jsx';
 import { categorizePlayerUnits } from './data/cocCatalog.js';
 import {
   getAccountTimeAndHeroSummary,
@@ -61,6 +62,20 @@ function readSavedTheme() {
   }
 }
 
+function readSavedTagBookmarks() {
+  const list = readJsonStorage(BOOKMARKS_KEY, []);
+  if (!Array.isArray(list)) return [];
+  const cleaned = list
+    .filter((b) => b && typeof b.tag === 'string' && b.tag.trim())
+    .map((b) => ({
+      tag: b.tag,
+      name: b.name || b.tag,
+      townHallLevel: b.townHallLevel || 1,
+    }));
+  writeJsonStorage(BOOKMARKS_KEY, cleaned);
+  return cleaned;
+}
+
 export default function App() {
   const [apiMode, setApiMode] = useState('demo');
   const [canConfigureToken, setCanConfigureToken] = useState(true);
@@ -69,20 +84,14 @@ export default function App() {
   const [isVerified, setIsVerified] = useState(false);
   const [activeToken, setActiveToken] = useState('');
   const [loading, setLoading] = useState(false);
-  const [restoring, setRestoring] = useState(() =>
-    Boolean(readJsonStorage(ACTIVE_SESSION_KEY, null)?.tag)
-  );
+  const [restoring, setRestoring] = useState(false);
   const [error, setError] = useState('');
   const [inlineVerifyError, setInlineVerifyError] = useState('');
   const [setupOpen, setSetupOpen] = useState(false);
   const [villageModalOpen, setVillageModalOpen] = useState(false);
   const [maxTargetMode, setMaxTargetMode] = useState('th');
-  const [bookmarks, setBookmarks] = useState(() =>
-    readJsonStorage(BOOKMARKS_KEY, [])
-  );
-  const [villageExports, setVillageExports] = useState(() =>
-    readJsonStorage(VILLAGE_EXPORTS_KEY, {})
-  );
+  const [bookmarks, setBookmarks] = useState(readSavedTagBookmarks);
+  const [villageExports, setVillageExports] = useState({});
   const [villageError, setVillageError] = useState('');
   const [activeSection, setActiveSection] = useState('player');
   const [selectedClan, setSelectedClan] = useState(null);
@@ -96,7 +105,7 @@ export default function App() {
   const [clanSearchError, setClanSearchError] = useState('');
   const [clanHasSearched, setClanHasSearched] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [topRankingsExpanded, setTopRankingsExpanded] = useState(true);
+  const [topRankingsExpanded, setTopRankingsExpanded] = useState(false);
   const moreMenuRef = useRef(null);
   const [theme, setTheme] = useState(readSavedTheme);
 
@@ -110,9 +119,14 @@ export default function App() {
   }, [theme]);
 
   const handleVerify = useCallback(
-    async (rawTag, rawApiToken = '', { inlineUpgrade = false } = {}) => {
+    async (
+      rawTag,
+      rawApiToken = '',
+      { inlineUpgrade = false, rawVillageJson = '', requireFullAuth = false } = {}
+    ) => {
       const normalizedTag = rawTag.trim().toUpperCase().replace(/^#+/, '');
       const cleanToken = typeof rawApiToken === 'string' ? rawApiToken.trim() : '';
+      const cleanJson = typeof rawVillageJson === 'string' ? rawVillageJson.trim() : '';
       if (!normalizedTag) return;
 
       const fullTag = `#${normalizedTag}`;
@@ -124,6 +138,20 @@ export default function App() {
       }
       setVillageError('');
       try {
+        if (requireFullAuth) {
+          if (!cleanToken) {
+            throw new Error('In-Game API Token is required.');
+          }
+          if (!cleanJson) {
+            throw new Error('Village Export JSON is required.');
+          }
+        }
+
+        if (cleanJson) {
+          // Validate Village JSON syntax & tag ownership up front before scanning
+          parseVillageExportJson(cleanJson, fullTag, 18, maxTargetMode, 10);
+        }
+
         const res = await fetch('/api/players/verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -137,14 +165,26 @@ export default function App() {
           throw new Error(data.error || 'Could not load player.');
         }
 
+        if (requireFullAuth && !data.verified) {
+          throw new Error('API Token could not be verified for this player.');
+        }
+
+        if (cleanJson) {
+          parseVillageExportJson(
+            cleanJson,
+            data.player.tag,
+            data.player.townHallLevel,
+            maxTargetMode,
+            data.player.builderHallLevel
+          );
+          setVillageExports((prev) => ({ ...prev, [data.player.tag]: cleanJson }));
+        }
+
         setPlayer(data.player);
         setIsVerified(Boolean(data.verified));
         setActiveToken(cleanToken);
-        writeJsonStorage(ACTIVE_SESSION_KEY, {
-          tag: data.player.tag,
-          apiToken: cleanToken,
-        });
 
+        // Save Player Tag only in localStorage bookmarks (never store API Token or JSON)
         setBookmarks((prev) => {
           const idx = prev.findIndex((b) => b.tag === data.player.tag);
           if (idx === -1) return prev;
@@ -153,7 +193,6 @@ export default function App() {
             tag: data.player.tag,
             name: data.player.name,
             townHallLevel: data.player.townHallLevel,
-            apiToken: cleanToken || next[idx].apiToken || '',
           };
           writeJsonStorage(BOOKMARKS_KEY, next);
           return next;
@@ -163,17 +202,20 @@ export default function App() {
           setInlineVerifyError(err.message || 'Verification failed.');
         } else {
           setError(err.message || 'Could not load player.');
-          writeJsonStorage(ACTIVE_SESSION_KEY, null);
         }
       } finally {
         setLoading(false);
         setRestoring(false);
       }
     },
-    []
+    [maxTargetMode]
   );
 
   useEffect(() => {
+    // Clear legacy stored API tokens / Village JSON exports from localStorage
+    writeJsonStorage(ACTIVE_SESSION_KEY, null);
+    writeJsonStorage(VILLAGE_EXPORTS_KEY, null);
+
     let active = true;
     async function bootstrap() {
       try {
@@ -187,20 +229,15 @@ export default function App() {
         setDemoPlayers(data.demoPlayers || []);
       } catch {
         // ignore transient health error
-      }
-
-      const savedSession = readJsonStorage(ACTIVE_SESSION_KEY, null);
-      if (savedSession?.tag) {
-        await handleVerify(savedSession.tag, savedSession.apiToken || '');
-      } else if (active) {
-        setRestoring(false);
+      } finally {
+        if (active) setRestoring(false);
       }
     }
     bootstrap();
     return () => {
       active = false;
     };
-  }, [handleVerify]);
+  }, []);
 
   useEffect(() => {
     function onPopState() {
@@ -215,6 +252,7 @@ export default function App() {
     setPlayer(null);
     setIsVerified(false);
     setActiveToken('');
+    setVillageExports({});
     setError('');
     setInlineVerifyError('');
     setVillageError('');
@@ -225,7 +263,10 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (!moreMenuOpen) return;
+    if (!moreMenuOpen) {
+      setTopRankingsExpanded(false);
+      return;
+    }
     function handlePointerDown(event) {
       if (moreMenuRef.current && !moreMenuRef.current.contains(event.target)) {
         setMoreMenuOpen(false);
@@ -254,6 +295,8 @@ export default function App() {
       setActiveSection('clan');
     } else if (section === 'compare') {
       setActiveSection('compare');
+    } else if (section === 'wall-calculator') {
+      setActiveSection('wall-calculator');
     } else if (
       section === 'top-players' ||
       section === 'top-clans' ||
@@ -356,7 +399,6 @@ export default function App() {
               tag: targetPlayer.tag,
               name: targetPlayer.name,
               townHallLevel: targetPlayer.townHallLevel,
-              apiToken: activeToken,
             },
             ...prev,
           ];
@@ -384,11 +426,8 @@ export default function App() {
         maxTargetMode,
         player.builderHallLevel
       );
-      setVillageExports((prev) => {
-        const next = { ...prev, [player.tag]: rawJson };
-        writeJsonStorage(VILLAGE_EXPORTS_KEY, next);
-        return next;
-      });
+      // Session memory only (do not persist Village JSON in localStorage)
+      setVillageExports((prev) => ({ ...prev, [player.tag]: rawJson }));
       return true;
     } catch (err) {
       setVillageError(err.message || 'Could not parse village JSON.');
@@ -402,7 +441,6 @@ export default function App() {
     setVillageExports((prev) => {
       const next = { ...prev };
       delete next[player.tag];
-      writeJsonStorage(VILLAGE_EXPORTS_KEY, next);
       return next;
     });
   }
@@ -510,7 +548,7 @@ export default function App() {
         <div className="primary-mode-more-wrap" ref={moreMenuRef}>
           <button
             type="button"
-            className={`primary-mode-more-btn ${moreMenuOpen ? 'open' : ''} ${activeSection.startsWith('top-') ? 'active' : ''}`}
+            className={`primary-mode-more-btn ${moreMenuOpen ? 'open' : ''} ${activeSection.startsWith('top-') || activeSection === 'wall-calculator' ? 'active' : ''}`}
             onClick={() => setMoreMenuOpen((prev) => !prev)}
             aria-expanded={moreMenuOpen}
             aria-haspopup="menu"
@@ -565,15 +603,41 @@ export default function App() {
                   ))}
                 </div>
               )}
+
+              <button
+                type="button"
+                role="menuitem"
+                className={`primary-mode-dropdown-cat-btn ${activeSection === 'wall-calculator' ? 'active' : ''}`}
+                onClick={() => handleSelectSection('wall-calculator')}
+              >
+                <span className="primary-mode-dropdown-cat-title">
+                  <Calculator size={14} aria-hidden="true" />
+                  <span>Wall Calculator</span>
+                </span>
+              </button>
             </div>
           )}
         </div>
       </nav>
 
-      {activeSection.startsWith('top-') ? (
+      {activeSection === 'wall-calculator' ? (
+        <WallCalculatorView
+          player={player}
+          isVerified={isVerified}
+          verifyLoading={loading}
+          verifyError={inlineVerifyError}
+          onVerifyWithToken={(token) =>
+            player && handleVerify(player.tag, token, { inlineUpgrade: true })
+          }
+          villageData={verifiedVillageData}
+          villageError={villageError}
+          onImportVillage={handleImportVillage}
+          onClearVillage={handleClearVillage}
+          maxTargetMode={maxTargetMode}
+        />
+      ) : activeSection.startsWith('top-') ? (
         <TopRankingsView
           category={activeSection}
-          onCategoryChange={handleSelectSection}
           onSelectPlayer={handleInspectRankedPlayer}
           onSelectClan={(clan) =>
             handleOpenClanDetails(clan, false, activeSection)
@@ -628,7 +692,9 @@ export default function App() {
         </section>
       ) : !player ? (
         <VerificationGate
-          onVerify={handleVerify}
+          onVerify={(tag, apiToken, opts) =>
+            handleVerify(tag, apiToken, { ...opts, requireFullAuth: true })
+          }
           loading={loading}
           error={error}
           apiMode={apiMode}
